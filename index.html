@@ -135,6 +135,8 @@ body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:9000;o
 .ch-topnav{position:sticky;top:0;z-index:300;height:var(--nav-h);background:var(--bg);
   border-bottom:1px solid var(--border);display:flex;align-items:center;
   padding:0 .75rem;gap:.5rem}
+.ch-bottomnav{position:relative;top:auto;border-top:1px solid var(--border);border-bottom:0}
+.ch-bottomnav .icon-btn:disabled{opacity:.25;cursor:default;pointer-events:none}
 .icon-btn{display:flex;align-items:center;justify-content:center;width:36px;height:36px;
   background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);
   color:var(--text2);transition:border-color .2s,color .2s,background .2s;
@@ -1959,12 +1961,39 @@ body::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:9000;o
 <script>
 const CH_SIZES = [18, 17, 18, 17, 18, 17, 17, 18, 16, 18, 17];
 const TOTAL_CH = 11;
+const PROGRESS_KEY = 'manga_progress';
 let curCh = -1;
 const S   = {};
+let readingProgress = { chapter:null, pages:{} };
 
 function gs(ci) {
-  if (!S[ci]) S[ci] = { mode:'scroll', cur:0, stripOpen:false, settingsOpen:false, rtl:false };
+  if (!S[ci]) S[ci] = { mode:'scroll', cur:0, stripOpen:false, settingsOpen:false, rtl:false, restoring:false };
   return S[ci];
+}
+
+function _loadProgress() {
+  try {
+    const saved = JSON.parse(localStorage.getItem(PROGRESS_KEY));
+    if (!saved || typeof saved !== 'object') return;
+    if (Number.isInteger(saved.chapter) && saved.chapter >= 0 && saved.chapter < TOTAL_CH) {
+      readingProgress.chapter = saved.chapter;
+    }
+    if (saved.pages && typeof saved.pages === 'object') {
+      Object.entries(saved.pages).forEach(([chapter, page]) => {
+        const ci = Number(chapter);
+        if (Number.isInteger(ci) && ci >= 0 && ci < TOTAL_CH && Number.isInteger(page)) {
+          readingProgress.pages[ci] = Math.max(0, Math.min(CH_SIZES[ci]-1, page));
+          gs(ci).cur = readingProgress.pages[ci];
+        }
+      });
+    }
+  } catch(e) {}
+}
+
+function _saveProgress(ci) {
+  readingProgress.chapter = ci;
+  readingProgress.pages[ci] = gs(ci).cur;
+  try { localStorage.setItem(PROGRESS_KEY, JSON.stringify(readingProgress)); } catch(e) {}
 }
 
 /* ── LIBRARY / READER ── */
@@ -1978,11 +2007,13 @@ function goLibrary() {
 }
 
 function openChapter(ci) {
+  if (!Number.isInteger(ci) || ci < 0 || ci >= TOTAL_CH) return;
   if (curCh >= 0) _hideChapter(curCh);
   curCh = ci;
   document.getElementById('view-library').classList.remove('active');
   document.getElementById('view-reader').classList.add('active');
   document.getElementById('chapter-'+ci).style.display = '';
+  _setupChapterNav(ci);
   _applyMode(ci, gs(ci).mode);
   _updateUI(ci);
   _setupObserver(ci);
@@ -1997,8 +2028,70 @@ function openChapter(ci) {
     const mbtn=document.getElementById('rtlmbtn-'+ci);
     if(mbtn){mbtn.classList.add('active');mbtn.textContent='← RTL (Oriental)';}
   }
-  window.scrollTo(0,0);
+  if (gs(ci).mode === 'scroll') {
+    chGoTo(ci, gs(ci).cur, null);
+    _restoreScrollPosition(ci);
+  } else {
+    chGoTo(ci, gs(ci).cur);
+    window.scrollTo(0,0);
+  }
   history.replaceState(null,'','#ch'+ci);
+}
+
+function _restoreScrollPosition(ci) {
+  const pages = Array.from(document.querySelectorAll('#rs-'+ci+' .page'));
+  const targetIndex = gs(ci).cur;
+  const target = pages[targetIndex];
+  if (!target) return;
+
+  gs(ci).restoring = true;
+  const imageLoads = pages.slice(0,targetIndex+1).map(page => {
+    const img = page.querySelector('img');
+    if (!img || img.complete) return Promise.resolve();
+    return new Promise(resolve => {
+      img.addEventListener('load', resolve, {once:true});
+      img.addEventListener('error', resolve, {once:true});
+      img.loading = 'eager';
+      if (img.complete) resolve();
+    });
+  });
+
+  Promise.all(imageLoads).then(() => {
+    if (curCh !== ci || gs(ci).mode !== 'scroll') return;
+    target.scrollIntoView({behavior:'instant',block:'start'});
+    requestAnimationFrame(() => { gs(ci).restoring = false; });
+  });
+}
+
+function _setupChapterNav(ci) {
+  const section = document.getElementById('chapter-'+ci);
+  if (section.querySelector('.ch-bottomnav')) return;
+
+  const nav = document.createElement('nav');
+  nav.className = 'ch-topnav ch-bottomnav';
+  nav.setAttribute('aria-label', 'Navegação entre capítulos');
+
+  const previous = document.createElement('button');
+  previous.className = 'icon-btn';
+  previous.type = 'button';
+  previous.setAttribute('aria-label', 'Capítulo anterior');
+  previous.title = 'Capítulo anterior';
+  previous.disabled = ci === 0;
+  previous.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M15 18l-6-6 6-6"/></svg>';
+  if (ci > 0) previous.onclick = () => openChapter(ci-1);
+
+  const title = section.querySelector('.ch-title-wrap').cloneNode(true);
+  const next = document.createElement('button');
+  next.className = 'icon-btn';
+  next.type = 'button';
+  next.setAttribute('aria-label', 'Próximo capítulo');
+  next.title = 'Próximo capítulo';
+  next.disabled = ci === TOTAL_CH-1;
+  next.innerHTML = '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M9 18l6-6-6-6"/></svg>';
+  if (ci < TOTAL_CH-1) next.onclick = () => openChapter(ci+1);
+
+  nav.append(previous, title, next);
+  section.insertBefore(nav, document.getElementById('strip-'+ci));
 }
 
 function _hideChapter(ci) {
@@ -2064,18 +2157,19 @@ function _applyMode(ci, mode) {
 }
 
 /* ── NAVIGATE ── */
-function chGoTo(ci, idx) {
+function chGoTo(ci, idx, scrollBehavior='smooth') {
   const total = CH_SIZES[ci];
   idx = Math.max(0, Math.min(total-1, idx));
   gs(ci).cur = idx;
   const mode = gs(ci).mode;
   if (mode === 'scroll') {
-    document.querySelectorAll('#rs-'+ci+' .page')[idx]?.scrollIntoView({behavior:'smooth',block:'start'});
+    if (scrollBehavior) document.querySelectorAll('#rs-'+ci+' .page')[idx]?.scrollIntoView({behavior:scrollBehavior,block:'start'});
   } else if (mode === 'single') {
     _activateSingle(ci, idx);
   } else {
     _activateDouble(ci, idx);
   }
+  _saveProgress(ci);
   _updateUI(ci);
   if (gs(ci).stripOpen) _syncStrip(ci);
 }
@@ -2163,11 +2257,11 @@ function _setupObserver(ci) {
   const rs = document.getElementById('rs-'+ci);
   const prog = document.getElementById('prog-'+ci);
   const io = new IntersectionObserver(entries => {
-    if (gs(ci).mode !== 'scroll') return;
+    if (curCh !== ci || gs(ci).mode !== 'scroll' || gs(ci).restoring) return;
     entries.forEach(en => {
       if (en.isIntersecting) {
         const idx = parseInt(en.target.dataset.idx);
-        if (!isNaN(idx)) { gs(ci).cur=idx; _updateUI(ci); if(gs(ci).stripOpen)_syncStrip(ci); }
+        if (!isNaN(idx)) { gs(ci).cur=idx; _saveProgress(ci); _updateUI(ci); if(gs(ci).stripOpen)_syncStrip(ci); }
       }
     });
   }, {rootMargin:'-40% 0px -40% 0px',threshold:0});
@@ -2233,11 +2327,13 @@ document.addEventListener('touchend',e=>{
     const r=localStorage.getItem('manga_rtl');
     if(r==='1') for(let i=0;i<TOTAL_CH;i++) gs(i).rtl=true;
   }catch(e){}
+  _loadProgress();
   const h=location.hash;
   if(h&&h.startsWith('#ch')){
     const ci=parseInt(h.slice(3));
     if(!isNaN(ci)&&ci>=0&&ci<TOTAL_CH){openChapter(ci);return;}
   }
+  if (readingProgress.chapter !== null) { openChapter(readingProgress.chapter); return; }
   goLibrary();
 })();
 </script>
